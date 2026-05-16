@@ -1,50 +1,47 @@
-# Welcome to your Expo app 👋
+# AgroLend
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+A compact mobile-first app for agricultural loan applications, AI-driven scoring, and portfolio insights. Built with React Native and Expo to help lenders and farmers manage financing efficiently.
 
-## Get started
+## Quick Start
 
-1. Install dependencies
+Prerequisites: Node.js (16+), npm or yarn, Expo CLI.
 
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+Installation:
 
 ```bash
-npm run reset-project
+git clone <repo-url>
+cd AgroLend
+npm install
+npx expo start
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Open the app with Expo Go or use simulators (`i` or `a`).
 
-## Learn more
+## Highlights
 
-To learn more about developing your project with Expo, look at the following resources:
+- Multi-step loan application with document uploads
+- Real-time AI scoring (see `services/AILoanScoringService.ts`)
+- Role-based views for Farmers and Loan Officers
+- Notifications, analytics, and secure local storage
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## Tech
 
-## Join the community
+- React Native + Expo
+- Expo Router, Context API, AsyncStorage
+- Expo Notifications and Document Picker
 
-Join our community of developers creating universal apps.
+## Configuration
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Add `.env` with `API_BASE_URL` and keys as needed. Customize scoring in `services/AILoanScoringService.ts` and theme in `constants/theme.ts`.
+
+## Contributing
+
+Fork → branch → PR. Please include tests for major changes.
+
+## License
+
+MIT
+
+---
+
+If you'd like a longer README or a README focused on developers or designers, tell me which format you prefer.
