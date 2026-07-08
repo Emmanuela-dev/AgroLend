@@ -1,355 +1,321 @@
-import React, { useState } from 'react';
-import { View, StyleSheet, ScrollView, Alert } from 'react-native';
-import { Card, Title, TextInput, Button, SegmentedButtons, Paragraph, ProgressBar } from 'react-native-paper';
+import { AILoanScoringService } from '@/services/AILoanScoringService';
 import { router } from 'expo-router';
-import DateTimePicker from '@react-native-community/datetimepicker';
+import React, { useState } from 'react';
+import { Alert, ScrollView, StyleSheet, View } from 'react-native';
+import {
+    Button,
+    Card,
+    Chip,
+    Divider,
+    Paragraph,
+    ProgressBar,
+    TextInput,
+    Title,
+} from 'react-native-paper';
 
 interface LoanApplication {
   amount: string;
   purpose: string;
+  repaymentPeriod: string;
   farmSize: string;
   cropType: string;
   experience: string;
   income: string;
-  collateral: string;
-  repaymentPeriod: string;
 }
 
+const PURPOSES = [
+  { value: 'equipment', label: '🚜 Equipment' },
+  { value: 'seeds', label: '🌱 Seeds & Fertilizer' },
+  { value: 'land', label: '🌍 Land Expansion' },
+  { value: 'livestock', label: '🐄 Livestock' },
+  { value: 'other', label: '📦 Other' },
+];
+
+const PERIODS = [
+  { value: '6', label: '6 mo' },
+  { value: '12', label: '1 yr' },
+  { value: '24', label: '2 yrs' },
+  { value: '36', label: '3 yrs' },
+];
+
 export default function LoanApplicationScreen() {
-  const [currentStep, setCurrentStep] = useState(0);
+  const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [aiScore, setAiScore] = useState<number | null>(null);
-  
-  const [formData, setFormData] = useState<LoanApplication>({
+  const [score, setScore] = useState<number | null>(null);
+  const [riskLevel, setRiskLevel] = useState<'low' | 'medium' | 'high' | null>(null);
+  const [recommendation, setRecommendation] = useState('');
+
+  const [form, setForm] = useState<LoanApplication>({
     amount: '',
     purpose: '',
+    repaymentPeriod: '12',
     farmSize: '',
     cropType: '',
     experience: '',
     income: '',
-    collateral: '',
-    repaymentPeriod: '12'
   });
 
-  const steps = [
-    'Loan Details',
-    'Farm Information', 
-    'Financial Information',
-    'AI Assessment'
-  ];
+  const update = (field: keyof LoanApplication, value: string) =>
+    setForm((prev) => ({ ...prev, [field]: value }));
 
-  const loanPurposes = [
-    { value: 'equipment', label: 'Equipment' },
-    { value: 'seeds', label: 'Seeds & Fertilizer' },
-    { value: 'land', label: 'Land Expansion' },
-    { value: 'livestock', label: 'Livestock' },
-    { value: 'other', label: 'Other' }
-  ];
+  const isStep0Valid =
+    form.amount.trim() !== '' &&
+    form.purpose !== '' &&
+    form.repaymentPeriod !== '';
 
-  const updateFormData = (field: keyof LoanApplication, value: string) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
-  };
+  const isStep1Valid =
+    form.farmSize.trim() !== '' &&
+    form.cropType.trim() !== '' &&
+    form.experience.trim() !== '' &&
+    form.income.trim() !== '';
 
-  const calculateAIScore = () => {
-    // Mock AI scoring algorithm
-    let score = 50;
-    
-    // Amount factor (lower amounts = higher score)
-    const amount = parseInt(formData.amount) || 0;
-    if (amount < 20000) score += 20;
-    else if (amount < 50000) score += 10;
-    
-    // Experience factor
-    const experience = parseInt(formData.experience) || 0;
-    if (experience > 10) score += 15;
-    else if (experience > 5) score += 10;
-    else if (experience > 2) score += 5;
-    
-    // Farm size factor
-    const farmSize = parseInt(formData.farmSize) || 0;
-    if (farmSize > 100) score += 10;
-    else if (farmSize > 50) score += 5;
-    
-    // Income factor
-    const income = parseInt(formData.income) || 0;
-    if (income > 100000) score += 15;
-    else if (income > 50000) score += 10;
-    else if (income > 25000) score += 5;
-    
-    // Random factor for realism
-    score += Math.random() * 10 - 5;
-    
-    return Math.min(Math.max(Math.round(score), 0), 100);
+  const runAIAssessment = async () => {
+    setLoading(true);
+    try {
+      const service = AILoanScoringService.getInstance();
+      const result = await service.processLoanApplication({
+        amount: parseFloat(form.amount) || 0,
+        farmSize: parseFloat(form.farmSize) || 0,
+        experience: parseFloat(form.experience) || 0,
+        income: parseFloat(form.income) || 0,
+        cropType: form.cropType,
+        purpose: form.purpose,
+        collateral: 'farm assets',   // no longer asked from user
+        repaymentPeriod: parseInt(form.repaymentPeriod) || 12,
+      });
+      setScore(result.score);
+      setRiskLevel(result.riskLevel);
+      setRecommendation(result.recommendation);
+      setStep(2);
+    } catch {
+      Alert.alert('Error', 'Assessment failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleNext = () => {
-    if (currentStep < steps.length - 1) {
-      if (currentStep === steps.length - 2) {
-        // Calculate AI score before final step
-        const score = calculateAIScore();
-        setAiScore(score);
-      }
-      setCurrentStep(currentStep + 1);
-    }
+    if (step === 0) setStep(1);
+    else if (step === 1) runAIAssessment();
   };
 
-  const handlePrevious = () => {
-    if (currentStep > 0) {
-      setCurrentStep(currentStep - 1);
-    }
+  const handleSubmit = () => {
+    // In a real app this would POST to your backend
+    Alert.alert(
+      'Application Submitted! 🎉',
+      `Your loan application for KES ${Number(form.amount).toLocaleString()} has been submitted.\n\nAI Score: ${score}/100\n\nYou'll receive an SMS confirmation shortly.`,
+      [{ text: 'Done', onPress: () => router.back() }],
+    );
   };
 
-  const handleSubmit = async () => {
-    setLoading(true);
-    
-    // Simulate API call
-    setTimeout(() => {
-      setLoading(false);
-      Alert.alert(
-        'Application Submitted',
-        `Your loan application has been submitted successfully! AI Score: ${aiScore}/100`,
-        [
-          {
-            text: 'OK',
-            onPress: () => router.back()
-          }
-        ]
-      );
-    }, 2000);
-  };
+  const scoreColor =
+    (score ?? 0) >= 80 ? '#4caf50' : (score ?? 0) >= 60 ? '#ff9800' : '#f44336';
+  const riskColors = { low: '#4caf50', medium: '#ff9800', high: '#f44336' } as const;
 
-  const renderStep = () => {
-    switch (currentStep) {
-      case 0:
-        return (
-          <View>
-            <TextInput
-              label="Loan Amount ($)"
-              value={formData.amount}
-              onChangeText={(value) => updateFormData('amount', value)}
-              mode="outlined"
-              keyboardType="numeric"
-              style={styles.input}
-            />
-            
-            <Paragraph style={styles.label}>Loan Purpose</Paragraph>
-            <SegmentedButtons
-              value={formData.purpose}
-              onValueChange={(value) => updateFormData('purpose', value)}
-              buttons={loanPurposes}
-              style={styles.segmentedButtons}
-            />
-            
-            <TextInput
-              label="Repayment Period (months)"
-              value={formData.repaymentPeriod}
-              onChangeText={(value) => updateFormData('repaymentPeriod', value)}
-              mode="outlined"
-              keyboardType="numeric"
-              style={styles.input}
-            />
-          </View>
-        );
-        
-      case 1:
-        return (
-          <View>
-            <TextInput
-              label="Farm Size (acres)"
-              value={formData.farmSize}
-              onChangeText={(value) => updateFormData('farmSize', value)}
-              mode="outlined"
-              keyboardType="numeric"
-              style={styles.input}
-            />
-            
-            <TextInput
-              label="Primary Crop Type"
-              value={formData.cropType}
-              onChangeText={(value) => updateFormData('cropType', value)}
-              mode="outlined"
-              style={styles.input}
-            />
-            
-            <TextInput
-              label="Years of Farming Experience"
-              value={formData.experience}
-              onChangeText={(value) => updateFormData('experience', value)}
-              mode="outlined"
-              keyboardType="numeric"
-              style={styles.input}
-            />
-          </View>
-        );
-        
-      case 2:
-        return (
-          <View>
-            <TextInput
-              label="Annual Income ($)"
-              value={formData.income}
-              onChangeText={(value) => updateFormData('income', value)}
-              mode="outlined"
-              keyboardType="numeric"
-              style={styles.input}
-            />
-            
-            <TextInput
-              label="Collateral Description"
-              value={formData.collateral}
-              onChangeText={(value) => updateFormData('collateral', value)}
-              mode="outlined"
-              multiline
-              numberOfLines={3}
-              style={styles.input}
-            />
-          </View>
-        );
-        
-      case 3:
-        return (
-          <View style={styles.aiAssessment}>
-            <Title style={styles.aiTitle}>AI Risk Assessment</Title>
-            
-            <Card style={styles.scoreCard}>
-              <Card.Content>
-                <Title style={[styles.scoreNumber, { color: getScoreColor(aiScore || 0) }]}>
-                  {aiScore}/100
-                </Title>
-                <Paragraph style={styles.scoreLabel}>AI Credit Score</Paragraph>
-                
-                <View style={styles.scoreBreakdown}>
-                  <Paragraph>• Loan Amount: {getAmountScore()}/25</Paragraph>
-                  <Paragraph>• Experience: {getExperienceScore()}/20</Paragraph>
-                  <Paragraph>• Farm Size: {getFarmSizeScore()}/15</Paragraph>
-                  <Paragraph>• Income: {getIncomeScore()}/20</Paragraph>
-                  <Paragraph>• Risk Factors: {getRiskScore()}/20</Paragraph>
-                </View>
-                
-                <Paragraph style={styles.recommendation}>
-                  {getRecommendation(aiScore || 0)}
-                </Paragraph>
-              </Card.Content>
-            </Card>
-          </View>
-        );
-        
-      default:
-        return null;
-    }
-  };
+  /* ── Step 0: Loan Details ── */
+  const renderStep0 = () => (
+    <View>
+      <Title style={styles.stepTitle}>Loan Details</Title>
+      <Paragraph style={styles.hint}>Fill in the basics — no guarantors needed.</Paragraph>
 
-  const getScoreColor = (score: number) => {
-    if (score >= 80) return '#4caf50';
-    if (score >= 60) return '#ff9800';
-    return '#f44336';
-  };
+      <TextInput
+        label="Loan Amount (KES)"
+        value={form.amount}
+        onChangeText={(v) => update('amount', v)}
+        mode="outlined"
+        keyboardType="numeric"
+        style={styles.input}
+        left={<TextInput.Affix text="KES" />}
+      />
 
-  const getAmountScore = () => {
-    const amount = parseInt(formData.amount) || 0;
-    if (amount < 20000) return 20;
-    if (amount < 50000) return 15;
-    return 10;
-  };
+      <Paragraph style={styles.label}>Loan Purpose</Paragraph>
+      <View style={styles.chipRow}>
+        {PURPOSES.map((p) => (
+          <Chip
+            key={p.value}
+            selected={form.purpose === p.value}
+            onPress={() => update('purpose', p.value)}
+            style={[styles.chip, form.purpose === p.value && styles.chipSelected]}
+            textStyle={form.purpose === p.value ? styles.chipTextSelected : undefined}
+          >
+            {p.label}
+          </Chip>
+        ))}
+      </View>
 
-  const getExperienceScore = () => {
-    const experience = parseInt(formData.experience) || 0;
-    if (experience > 10) return 15;
-    if (experience > 5) return 10;
-    if (experience > 2) return 5;
-    return 0;
-  };
+      <Paragraph style={styles.label}>Repayment Period</Paragraph>
+      <View style={styles.chipRow}>
+        {PERIODS.map((p) => (
+          <Chip
+            key={p.value}
+            selected={form.repaymentPeriod === p.value}
+            onPress={() => update('repaymentPeriod', p.value)}
+            style={[styles.chip, form.repaymentPeriod === p.value && styles.chipSelected]}
+            textStyle={form.repaymentPeriod === p.value ? styles.chipTextSelected : undefined}
+          >
+            {p.label}
+          </Chip>
+        ))}
+      </View>
+    </View>
+  );
 
-  const getFarmSizeScore = () => {
-    const farmSize = parseInt(formData.farmSize) || 0;
-    if (farmSize > 100) return 10;
-    if (farmSize > 50) return 7;
-    return 5;
-  };
+  /* ── Step 1: Farm Info ── */
+  const renderStep1 = () => (
+    <View>
+      <Title style={styles.stepTitle}>About Your Farm</Title>
+      <Paragraph style={styles.hint}>This helps us tailor the best offer for you.</Paragraph>
 
-  const getIncomeScore = () => {
-    const income = parseInt(formData.income) || 0;
-    if (income > 100000) return 15;
-    if (income > 50000) return 10;
-    if (income > 25000) return 5;
-    return 0;
-  };
+      <TextInput
+        label="Farm Size (acres)"
+        value={form.farmSize}
+        onChangeText={(v) => update('farmSize', v)}
+        mode="outlined"
+        keyboardType="numeric"
+        style={styles.input}
+      />
+      <TextInput
+        label="Primary Crop"
+        value={form.cropType}
+        onChangeText={(v) => update('cropType', v)}
+        mode="outlined"
+        style={styles.input}
+        placeholder="e.g. Maize, Wheat, Tomatoes"
+      />
+      <TextInput
+        label="Years of Farming Experience"
+        value={form.experience}
+        onChangeText={(v) => update('experience', v)}
+        mode="outlined"
+        keyboardType="numeric"
+        style={styles.input}
+      />
+      <TextInput
+        label="Estimated Annual Income (KES)"
+        value={form.income}
+        onChangeText={(v) => update('income', v)}
+        mode="outlined"
+        keyboardType="numeric"
+        style={styles.input}
+        left={<TextInput.Affix text="KES" />}
+      />
+    </View>
+  );
 
-  const getRiskScore = () => {
-    return Math.floor(Math.random() * 20) + 10; // Mock risk assessment
-  };
+  /* ── Step 2: Instant Decision ── */
+  const renderStep2 = () => (
+    <View style={styles.decisionContainer}>
+      <Title style={styles.stepTitle}>Instant Decision</Title>
 
-  const getRecommendation = (score: number) => {
-    if (score >= 80) return "Excellent creditworthiness. Loan approval highly likely with favorable terms.";
-    if (score >= 60) return "Good creditworthiness. Loan approval likely with standard terms.";
-    return "Moderate risk. Additional documentation may be required for approval.";
-  };
+      <View style={styles.scoreBadge}>
+        <Title style={[styles.scoreNumber, { color: scoreColor }]}>{score}</Title>
+        <Paragraph style={styles.scoreLabel}>/ 100</Paragraph>
+      </View>
 
-  const isStepValid = () => {
-    switch (currentStep) {
-      case 0:
-        return formData.amount && formData.purpose && formData.repaymentPeriod;
-      case 1:
-        return formData.farmSize && formData.cropType && formData.experience;
-      case 2:
-        return formData.income && formData.collateral;
-      case 3:
-        return true;
-      default:
-        return false;
-    }
-  };
+      <Chip
+        style={[styles.riskChip, { backgroundColor: riskColors[riskLevel ?? 'medium'] + '22' }]}
+        textStyle={{ color: riskColors[riskLevel ?? 'medium'], fontWeight: 'bold' }}
+      >
+        {(riskLevel ?? 'medium').toUpperCase()} RISK
+      </Chip>
 
-  return (
-    <View style={styles.container}>
-      <Card style={styles.progressCard}>
+      <Divider style={styles.divider} />
+
+      <Card style={styles.summaryCard}>
         <Card.Content>
-          <Title>Step {currentStep + 1} of {steps.length}</Title>
-          <Paragraph>{steps[currentStep]}</Paragraph>
-          <ProgressBar 
-            progress={(currentStep + 1) / steps.length} 
-            style={styles.progressBar}
-          />
+          <View style={styles.summaryRow}>
+            <Paragraph>Loan Amount</Paragraph>
+            <Paragraph style={styles.summaryValue}>
+              KES {Number(form.amount).toLocaleString()}
+            </Paragraph>
+          </View>
+          <View style={styles.summaryRow}>
+            <Paragraph>Purpose</Paragraph>
+            <Paragraph style={styles.summaryValue}>
+              {PURPOSES.find((p) => p.value === form.purpose)?.label ?? form.purpose}
+            </Paragraph>
+          </View>
+          <View style={styles.summaryRow}>
+            <Paragraph>Repayment</Paragraph>
+            <Paragraph style={styles.summaryValue}>{form.repaymentPeriod} months</Paragraph>
+          </View>
+          <View style={styles.summaryRow}>
+            <Paragraph>Est. Monthly</Paragraph>
+            <Paragraph style={styles.summaryValue}>
+              KES{' '}
+              {Math.round(
+                (Number(form.amount) * (1 + 0.065)) / parseInt(form.repaymentPeriod),
+              ).toLocaleString()}
+            </Paragraph>
+          </View>
         </Card.Content>
       </Card>
 
-      <ScrollView style={styles.scrollView}>
+      <Paragraph style={styles.recommendationText}>{recommendation}</Paragraph>
+    </View>
+  );
+
+  const steps = ['Loan Details', 'Farm Info', 'Decision'];
+
+  return (
+    <View style={styles.container}>
+      {/* Progress */}
+      <View style={styles.progressContainer}>
+        <Paragraph style={styles.progressLabel}>
+          Step {step + 1} of {steps.length} — {steps[step]}
+        </Paragraph>
+        <ProgressBar
+          progress={(step + 1) / steps.length}
+          color="#2e7d32"
+          style={styles.progressBar}
+        />
+      </View>
+
+      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
         <Card style={styles.formCard}>
           <Card.Content>
-            {renderStep()}
+            {step === 0 && renderStep0()}
+            {step === 1 && renderStep1()}
+            {step === 2 && renderStep2()}
           </Card.Content>
         </Card>
       </ScrollView>
 
-      <View style={styles.buttonContainer}>
-        {currentStep > 0 && (
-          <Button
-            mode="outlined"
-            onPress={handlePrevious}
-            style={styles.button}
-          >
-            Previous
+      {/* Navigation buttons */}
+      <View style={styles.buttonRow}>
+        {step > 0 && step < 2 && (
+          <Button mode="outlined" onPress={() => setStep((s) => s - 1)} style={styles.btn}>
+            Back
           </Button>
         )}
-        
-        {currentStep < steps.length - 1 ? (
+
+        {step < 2 && (
           <Button
             mode="contained"
             onPress={handleNext}
-            disabled={!isStepValid()}
-            style={styles.button}
-          >
-            Next
-          </Button>
-        ) : (
-          <Button
-            mode="contained"
-            onPress={handleSubmit}
+            disabled={(step === 0 && !isStep0Valid) || (step === 1 && !isStep1Valid)}
             loading={loading}
-            style={styles.button}
+            style={[styles.btn, styles.btnPrimary]}
+            buttonColor="#2e7d32"
           >
-            Submit Application
+            {step === 1 ? 'Get Decision' : 'Next'}
           </Button>
+        )}
+
+        {step === 2 && (
+          <>
+            <Button mode="outlined" onPress={() => setStep(0)} style={styles.btn}>
+              Edit
+            </Button>
+            <Button
+              mode="contained"
+              onPress={handleSubmit}
+              style={[styles.btn, styles.btnPrimary]}
+              buttonColor="#2e7d32"
+            >
+              Submit Application
+            </Button>
+          </>
         )}
       </View>
     </View>
@@ -357,72 +323,46 @@ export default function LoanApplicationScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f5f5f5',
-  },
-  progressCard: {
-    margin: 16,
-    marginBottom: 8,
-  },
-  progressBar: {
-    marginTop: 8,
-    height: 8,
-  },
-  scrollView: {
-    flex: 1,
-  },
-  formCard: {
-    margin: 16,
-    marginTop: 8,
-  },
-  input: {
-    marginBottom: 16,
-  },
-  label: {
-    marginBottom: 8,
-    fontWeight: 'bold',
-  },
-  segmentedButtons: {
-    marginBottom: 16,
-  },
-  aiAssessment: {
-    alignItems: 'center',
-  },
-  aiTitle: {
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  scoreCard: {
-    width: '100%',
-    backgroundColor: '#f8f9fa',
-  },
-  scoreNumber: {
-    fontSize: 48,
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  scoreLabel: {
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  scoreBreakdown: {
-    marginBottom: 16,
-  },
-  recommendation: {
+  container: { flex: 1, backgroundColor: '#f1f8e9' },
+  progressContainer: { padding: 16, backgroundColor: '#fff', elevation: 2 },
+  progressLabel: { marginBottom: 6, color: '#555' },
+  progressBar: { height: 8, borderRadius: 4 },
+  scrollView: { flex: 1 },
+  scrollContent: { padding: 16 },
+  formCard: { borderRadius: 12 },
+  stepTitle: { fontSize: 20, fontWeight: 'bold', color: '#1b5e20', marginBottom: 4 },
+  hint: { color: '#666', marginBottom: 20, fontSize: 13 },
+  input: { marginBottom: 16 },
+  label: { marginBottom: 8, fontWeight: '600', color: '#333' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 20 },
+  chip: { borderRadius: 20 },
+  chipSelected: { backgroundColor: '#2e7d32' },
+  chipTextSelected: { color: '#fff' },
+  // decision
+  decisionContainer: { alignItems: 'center', paddingVertical: 8 },
+  scoreBadge: { flexDirection: 'row', alignItems: 'flex-end', marginVertical: 16 },
+  scoreNumber: { fontSize: 72, fontWeight: 'bold', lineHeight: 80 },
+  scoreLabel: { fontSize: 24, color: '#888', marginBottom: 10 },
+  riskChip: { borderRadius: 20, paddingHorizontal: 8, marginBottom: 16 },
+  divider: { width: '100%', marginVertical: 16 },
+  summaryCard: { width: '100%', backgroundColor: '#f8f9fa', borderRadius: 10 },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  summaryValue: { fontWeight: '600', color: '#1b5e20' },
+  recommendationText: {
+    marginTop: 20,
     fontStyle: 'italic',
     textAlign: 'center',
-    color: '#666',
+    color: '#555',
+    lineHeight: 22,
   },
-  buttonContainer: {
+  // buttons
+  buttonRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     padding: 16,
     backgroundColor: '#fff',
     elevation: 4,
+    gap: 12,
   },
-  button: {
-    flex: 1,
-    marginHorizontal: 8,
-  },
+  btn: { flex: 1 },
+  btnPrimary: {},
 });
