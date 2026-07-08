@@ -1,123 +1,232 @@
 /**
- * AgroLend USSD flow
+ * AgroLend USSD flow — *384*42426#
  *
- * Dial code: *384*XXXXX# (configure in Africa's Talking dashboard)
+ * ┌─ IDENTITY VERIFICATION (every session) ──────────────────────────────────┐
+ * │  Enter first name → Enter ID number                                       │
+ * │  System checks customer DB:                                                │
+ * │    ✗ Not found / mismatch → END (not registered)                          │
+ * │    ✗ Active loan          → END (must repay first)                        │
+ * │    ✗ Defaulted loan       → END (blocked)                                 │
+ * │    ✓ Verified             → Main Menu (with pre-computed loan limit)      │
+ * └──────────────────────────────────────────────────────────────────────────┘
  *
- * Flow:
- *  Main menu
- *    1 → Apply for Loan
- *        Enter amount → Enter purpose → Enter farm size →
- *        Enter experience → Enter income → Enter repayment months
- *        → Instant AI score + terms → Confirm (1=Yes / 2=No)
- *        → SMS confirmation sent
- *    2 → Check Loan Status  (stub — returns mock)
- *    3 → Make a Payment      (stub — returns mock)
- *    0 → Exit
+ * Main Menu
+ *   1. Apply for Loan      — amount (≤ limit) → purpose → period
+ *                            → AI score → confirm → SMS sent
+ *   2. My Loan Limit       — shows current limit & history summary
+ *   3. Check Loan Status   — active loan details
+ *   4. Make a Payment      — M-Pesa paybill details
+ *   0. Exit
  */
 
 const express = require('express');
 const router = express.Router();
 const sessionStore = require('../services/sessionStore');
 const { calculateScore } = require('../services/loanScoring');
+const { lookupByPhone, verifyIdentity, assessEligibility } = require('../services/customerDb');
 const { sms } = require('../services/africastalking');
 
-// Purposes available by index
 const PURPOSES = ['equipment', 'seeds', 'land', 'livestock', 'other'];
+const PERIOD_MAP = { 1: 6, 2: 12, 3: 24, 4: 36 };
 
-/**
- * Send a USSD response.
- * @param {import('express').Response} res
- * @param {string} text   — message to display
- * @param {boolean} end   — true = END session, false = CON (continue)
- */
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
 function respond(res, text, end = false) {
-  const prefix = end ? 'END' : 'CON';
   res.set('Content-Type', 'text/plain');
-  res.send(`${prefix} ${text}`);
+  res.send(`${end ? 'END' : 'CON'} ${text}`);
 }
 
-/**
- * Send an SMS confirmation via Africa's Talking.
- */
-async function sendConfirmationSMS(phone, amount, score, monthlyPayment, interestRate) {
-  const message =
-    `AgroLend: Your loan of KES ${amount.toLocaleString()} has been submitted!\n` +
-    `AI Score: ${score}/100 | Rate: ${interestRate}% p.a.\n` +
-    `Est. monthly payment: KES ${monthlyPayment.toLocaleString()}\n` +
-    `A loan officer will call you within 24 hrs.`;
-
+async function sendSMS(phone, message) {
   try {
     await sms.send({ to: [phone], message, from: 'AgroLend' });
   } catch (err) {
-    // Don't crash the USSD flow if SMS fails
-    console.error('SMS send failed:', err.message);
+    console.error('SMS failed:', err.message);
   }
 }
 
-// ─── Main USSD handler ───────────────────────────────────────────────────────
+function fmt(n) {
+  return Number(n).toLocaleString('en-KE');
+}
+
+// ── Main handler ─────────────────────────────────────────────────────────────
+
 router.use(async (req, res) => {
-  const {
-    sessionId,
-    serviceCode,
-    phoneNumber,
-    text = '',
-  } = req.body;
+  const { sessionId, phoneNumber, text = '' } = req.body;
 
-  // Africa's Talking concatenates all user inputs separated by '*'
-  const parts = text.split('*').filter((p) => p !== '');
-  const level = parts.length; // how many inputs have been collected
+  const parts  = text.split('*').filter((p) => p !== '');
+  const level  = parts.length;
+  let   session = sessionStore.get(sessionId) || {};
 
-  // ── Main Menu (no input yet) ──────────────────────────────────────────────
+  // ══════════════════════════════════════════════════════════════════════════
+  // PHASE 1 — IDENTITY VERIFICATION  (levels 0, 1, 2)
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // level 0 — first contact
   if (level === 0) {
-    sessionStore.set(sessionId, {});
-    return respond(
-      res,
-      'Welcome to AgroLend\n1. Apply for Loan\n2. Check Loan Status\n3. Make a Payment\n0. Exit',
-    );
+    sessionStore.set(sessionId, { phase: 'verify' });
+    return respond(res, 'Welcome to AgroLend\nFarmer Loan Services\n\nEnter your first name:');
   }
 
-  const choice = parts[0];
-
-  // ── Exit ──────────────────────────────────────────────────────────────────
-  if (choice === '0') {
-    sessionStore.del(sessionId);
-    return respond(res, 'Thank you for using AgroLend. Goodbye!', true);
+  // level 1 — have first name, ask ID
+  if (level === 1) {
+    sessionStore.set(sessionId, { phase: 'verify', name: parts[0] });
+    return respond(res, `Hello ${parts[0]},\nEnter your National ID number:`);
   }
 
-  // ── Check Loan Status (stub) ──────────────────────────────────────────────
-  if (choice === '2') {
-    return respond(
-      res,
-      'Your latest loan:\nID: AL-00423\nAmount: KES 30,000\nStatus: ACTIVE\nNext payment: KES 2,750 due 15 Aug 2026',
-      true,
-    );
-  }
+  // level 2 — have name + ID → look up and verify
+  if (level === 2) {
+    const inputName = parts[0];
+    const inputId   = parts[1];
 
-  // ── Make a Payment (stub) ─────────────────────────────────────────────────
-  if (choice === '3') {
-    return respond(
-      res,
-      'To repay your loan, send money via M-Pesa to:\nPaybill: 400200\nAccount: Your phone number\nMin amount: KES 500',
-      true,
-    );
-  }
+    const customer    = lookupByPhone(phoneNumber);
+    const isVerified  = verifyIdentity(customer, inputName, inputId);
 
-  // ── Loan Application flow (choice === '1') ────────────────────────────────
-  if (choice === '1') {
-    // level 1: picked "1. Apply" → ask for amount
-    if (level === 1) {
-      return respond(res, 'Enter loan amount in KES\n(e.g. 20000)\nMin: 5,000 | Max: 500,000');
+    if (!customer || !isVerified) {
+      sessionStore.del(sessionId);
+      return respond(
+        res,
+        'Identity verification failed.\n\nYour name or ID does not match\nour records.\n\nTo register, visit your nearest\nAgroLend agent or call 0800 720 xxx.',
+        true,
+      );
     }
 
-    const rawAmount = parts[1];
+    const eligibility = assessEligibility(customer);
 
-    // level 2: have amount → validate then ask purpose
-    if (level === 2) {
-      const amount = parseInt(rawAmount, 10);
-      if (isNaN(amount) || amount < 5000 || amount > 500000) {
+    // ── Blocked: active loan ─────────────────────────────────────────────
+    if (eligibility.reason === 'active_loan') {
+      const loan = eligibility.activeLoan;
+      sessionStore.del(sessionId);
+      return respond(
+        res,
+        `Hi ${customer.name.split(' ')[0]},\n\nYou have an active loan:\nID: ${loan.id}\nAmount: KES ${fmt(loan.amount)}\nNext payment: KES ${fmt(loan.nextPayment)}\nDue: ${loan.dueDate}\n\nPlease repay before applying\nfor a new loan.\n\nPaybill: 400200\nAccount: Your phone number`,
+        true,
+      );
+    }
+
+    // ── Blocked: defaulted ───────────────────────────────────────────────
+    if (eligibility.reason === 'defaulted') {
+      sessionStore.del(sessionId);
+      return respond(
+        res,
+        `Hi ${customer.name.split(' ')[0]},\n\nYour account has a defaulted\nloan on record.\n\nPlease visit your nearest\nAgroLend branch to resolve\nthis before applying.\n\nCall: 0800 720 xxx`,
+        true,
+      );
+    }
+
+    // ── Verified & eligible ──────────────────────────────────────────────
+    sessionStore.set(sessionId, {
+      phase: 'menu',
+      customer,
+      eligibility,
+      name: inputName,
+    });
+
+    const firstName = customer.name.split(' ')[0];
+    return respond(
+      res,
+      `Verified ✓ Welcome ${firstName}!\n` +
+      `Loan limit: KES ${fmt(eligibility.limit)}\n\n` +
+      `1. Apply for Loan\n` +
+      `2. My Loan Limit\n` +
+      `3. Check Loan Status\n` +
+      `4. Make a Payment\n` +
+      `0. Exit`,
+    );
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // PHASE 2 — MAIN MENU & SUB-FLOWS  (level 3+)
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // Reload session (must exist by now)
+  session = sessionStore.get(sessionId);
+  if (!session || session.phase !== 'menu') {
+    sessionStore.del(sessionId);
+    return respond(res, 'Session expired.\nPlease dial again.', true);
+  }
+
+  const { customer, eligibility } = session;
+  const menuChoice = parts[2]; // index 2 = first choice after name+ID
+
+  // ── Exit ──────────────────────────────────────────────────────────────────
+  if (menuChoice === '0') {
+    sessionStore.del(sessionId);
+    return respond(res, 'Thank you for using AgroLend.\nGoodbye!', true);
+  }
+
+  // ── 2. My Loan Limit ──────────────────────────────────────────────────────
+  if (menuChoice === '2') {
+    const repaid = customer.loanHistory.filter((l) => l.status === 'repaid').length;
+    const onTime = customer.loanHistory.filter((l) => l.onTime).length;
+
+    sessionStore.del(sessionId);
+    return respond(
+      res,
+      `${customer.name.split(' ')[0]}'s Loan Profile\n` +
+      `─────────────────\n` +
+      `Limit:      KES ${fmt(eligibility.limit)}\n` +
+      `Loans repaid: ${repaid}\n` +
+      `On-time:    ${onTime}\n` +
+      `Status:     Active\n\n` +
+      `Repay loans on time to\nincrease your limit.\n` +
+      `Next tier: KES ${fmt(Math.min(eligibility.limit * 2, 100000))}`,
+      true,
+    );
+  }
+
+  // ── 3. Check Loan Status ──────────────────────────────────────────────────
+  if (menuChoice === '3') {
+    if (!customer.activeLoan) {
+      sessionStore.del(sessionId);
+      return respond(res, 'You have no active loans.\n\nDial again to apply.', true);
+    }
+    const loan = customer.activeLoan;
+    sessionStore.del(sessionId);
+    return respond(
+      res,
+      `Active Loan\n───────────\n` +
+      `ID: ${loan.id}\n` +
+      `Amount: KES ${fmt(loan.amount)}\n` +
+      `Status: ${loan.status.toUpperCase()}\n` +
+      `Next payment:\n  KES ${fmt(loan.nextPayment)}\n  Due: ${loan.dueDate}`,
+      true,
+    );
+  }
+
+  // ── 4. Make a Payment ────────────────────────────────────────────────────
+  if (menuChoice === '4') {
+    sessionStore.del(sessionId);
+    return respond(
+      res,
+      'Repay via M-Pesa:\n─────────────────\nPaybill: 400200\nAccount: Your phone no.\nMin: KES 500\n\nSMS BALANCE to 20880\nfor your balance.',
+      true,
+    );
+  }
+
+  // ── 1. Apply for Loan ────────────────────────────────────────────────────
+  if (menuChoice === '1') {
+    const appLevel = level - 3; // 0-indexed steps within apply sub-flow
+
+    // appLevel 0 — ask amount
+    if (appLevel === 0) {
+      return respond(
+        res,
+        `Enter loan amount (KES)\nMax limit: KES ${fmt(eligibility.limit)}\n\ne.g. ${Math.floor(eligibility.limit / 2)}`,
+      );
+    }
+
+    const rawAmount = parts[3];
+    const amount    = parseInt(rawAmount, 10);
+
+    // appLevel 1 — validate amount, ask purpose
+    if (appLevel === 1) {
+      if (isNaN(amount) || amount < 1000) {
+        return respond(res, 'Minimum loan is KES 1,000.\nEnter loan amount (KES):');
+      }
+      if (amount > eligibility.limit) {
         return respond(
           res,
-          'Invalid amount.\nPlease enter a value between\n5,000 and 500,000 KES:',
+          `Amount exceeds your limit.\nYour limit: KES ${fmt(eligibility.limit)}\n\nEnter a lower amount:`,
         );
       }
       return respond(
@@ -126,91 +235,83 @@ router.use(async (req, res) => {
       );
     }
 
-    const purposeIndex = parseInt(parts[2], 10);
+    const purposeIdx = parseInt(parts[4], 10);
 
-    // level 3: have purpose → ask farm size
-    if (level === 3) {
-      if (purposeIndex < 1 || purposeIndex > 5) {
+    // appLevel 2 — validate purpose, ask repayment period
+    if (appLevel === 2) {
+      if (purposeIdx < 1 || purposeIdx > 5) {
         return respond(
           res,
-          'Invalid selection.\nSelect purpose:\n1. Equipment\n2. Seeds\n3. Land\n4. Livestock\n5. Other',
+          'Invalid choice.\nSelect purpose:\n1. Equipment\n2. Seeds\n3. Land\n4. Livestock\n5. Other',
         );
       }
-      return respond(res, 'Enter your farm size in acres\n(e.g. 50)');
-    }
-
-    // level 4: have farm size → ask experience
-    if (level === 4) {
-      return respond(res, 'How many years have you\nbeen farming? (e.g. 5)');
-    }
-
-    // level 5: have experience → ask income
-    if (level === 5) {
-      return respond(res, 'Enter your estimated annual\nincome in KES (e.g. 120000)');
-    }
-
-    // level 6: have income → ask repayment period
-    if (level === 6) {
       return respond(
         res,
         'Select repayment period:\n1. 6 months\n2. 12 months\n3. 24 months\n4. 36 months',
       );
     }
 
-    // level 7: have repayment choice → compute score and show offer
-    if (level === 7) {
-      const PERIOD_MAP = { 1: 6, 2: 12, 3: 24, 4: 36 };
-      const periodChoice = parseInt(parts[6], 10);
+    // appLevel 3 — compute AI score, show offer
+    if (appLevel === 3) {
+      const periodChoice   = parseInt(parts[5], 10);
       const repaymentPeriod = PERIOD_MAP[periodChoice] || 12;
+      const purpose        = PURPOSES[(purposeIdx - 1)] || 'other';
+      const profile        = eligibility.profile;
 
-      const amount = parseInt(rawAmount, 10);
-      const purpose = PURPOSES[(purposeIndex - 1)] || 'other';
-      const farmSize = parseFloat(parts[3]) || 1;
-      const experience = parseFloat(parts[4]) || 0;
-      const income = parseFloat(parts[5]) || 1;
-
-      // Crop type not collected over USSD to keep flow short — default to 'maize'
-      const cropType = 'maize';
-
-      const result = calculateScore({ amount, farmSize, experience, income, cropType, purpose, repaymentPeriod });
-
-      // Save result in session for confirmation step
-      sessionStore.set(sessionId, {
-        amount, purpose, farmSize, experience, income, repaymentPeriod, result,
+      const result = calculateScore({
+        amount,
+        farmSize: profile.farmSize,
+        experience: profile.experience,
+        income: profile.income,
+        cropType: profile.cropType,
+        purpose,
+        repaymentPeriod,
       });
 
-      const riskEmoji = result.riskLevel === 'low' ? '✅' : result.riskLevel === 'medium' ? '⚠️' : '❌';
+      // Persist offer in session
+      sessionStore.set(sessionId, {
+        ...session,
+        offer: { amount, purpose, repaymentPeriod, result },
+      });
+
+      const riskEmoji = result.riskLevel === 'low' ? '✓' : result.riskLevel === 'medium' ? '!' : 'X';
 
       return respond(
         res,
-        `AI Score: ${result.score}/100 ${riskEmoji}\n` +
-          `Amount: KES ${amount.toLocaleString()}\n` +
-          `Rate: ${result.interestRate}% p.a.\n` +
-          `Monthly: KES ${result.monthlyPayment.toLocaleString()}\n` +
-          `Period: ${repaymentPeriod} months\n\n` +
-          `1. Confirm & Submit\n2. Cancel`,
+        `── Loan Offer ──────────\n` +
+        `Score:   ${result.score}/100 [${riskEmoji}]\n` +
+        `Amount:  KES ${fmt(amount)}\n` +
+        `Rate:    ${result.interestRate}% p.a.\n` +
+        `Monthly: KES ${fmt(result.monthlyPayment)}\n` +
+        `Period:  ${repaymentPeriod} months\n` +
+        `────────────────────────\n` +
+        `1. Accept & Submit\n` +
+        `2. Cancel`,
       );
     }
 
-    // level 8: confirmation
-    if (level === 8) {
-      const confirm = parts[7];
+    // appLevel 4 — confirmation
+    if (appLevel === 4) {
+      const confirm = parts[6];
+
       if (confirm === '1') {
-        const session = sessionStore.get(sessionId);
-        if (session) {
-          // Fire and forget SMS
-          sendConfirmationSMS(
-            phoneNumber,
-            session.amount,
-            session.result.score,
-            session.result.monthlyPayment,
-            session.result.interestRate,
-          );
-        }
+        const { offer } = sessionStore.get(sessionId) || session;
+        const ref = 'AL-' + Date.now().toString().slice(-6);
+
+        // SMS confirmation
+        await sendSMS(
+          phoneNumber,
+          `AgroLend: Loan ref ${ref} submitted!\n` +
+          `Amount: KES ${fmt(offer.amount)}\n` +
+          `Rate: ${offer.result.interestRate}% p.a.\n` +
+          `Monthly: KES ${fmt(offer.result.monthlyPayment)}\n` +
+          `A loan officer will call you within 24 hrs.`,
+        );
+
         sessionStore.del(sessionId);
         return respond(
           res,
-          'Application submitted!\nRef: AL-' + Date.now().toString().slice(-6) + '\nYou will receive an SMS\nconfirmation shortly.',
+          `Submitted! ✓\nRef: ${ref}\n\nKES ${fmt(offer.amount)} loan\nprocessing started.\n\nSMS confirmation sent.\nExpect a call within 24 hrs.`,
           true,
         );
       } else {
@@ -220,8 +321,11 @@ router.use(async (req, res) => {
     }
   }
 
-  // Fallback — invalid top-level choice
-  return respond(res, 'Invalid option.\n0. Back to main menu');
+  // Fallback
+  return respond(
+    res,
+    `Invalid option.\n\n1. Apply for Loan\n2. My Loan Limit\n3. Loan Status\n4. Make a Payment\n0. Exit`,
+  );
 });
 
 module.exports = router;
